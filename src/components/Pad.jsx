@@ -1,42 +1,86 @@
 import React, { useState } from 'react';
 
-export default function Pad({ id, nom, fichierAudio, touche, jouerSon, estActif, onFileUpdate }) {
+export default function Pad({ 
+  id, 
+  nom, 
+  fichierAudio, 
+  touche, 
+  onPadDown,
+  onPadUp,
+  estActif, 
+  onFilesDrop, 
+  onClearPad, 
+  onSwapPads 
+}) {
   const [isHovered, setIsHovered] = useState(false);
 
-  const handleClick = () => {
-    jouerSon(nom, fichierAudio, id);
+  const handlePointerDown = (e) => {
+    // Ignore le clic droit de la souris
+    if (e.button !== undefined && e.button !== 0) return;
+    onPadDown(nom, fichierAudio, id);
   };
 
-  // --- GESTION DU DRAG & DROP ---
+  const handlePointerUp = () => {
+    if (onPadUp) onPadUp(id);
+  };
+
+  const handleDragStart = (e) => {
+    // Si on commence à glisser le pad, on stoppe l'éventuel Note Repeat en cours
+    if (onPadUp) onPadUp(id);
+    e.dataTransfer.setData('sourcePadId', id);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
   const handleDragOver = (e) => {
-    e.preventDefault(); // Indispensable pour autoriser le "lâcher"
+    e.preventDefault();
+    e.stopPropagation();
     setIsHovered(true);
   };
 
-  const handleDragLeave = () => {
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
     setIsHovered(false);
   };
 
   const handleDrop = (e) => {
     e.preventDefault();
+    e.stopPropagation();
     setIsHovered(false);
-    const file = e.dataTransfer.files[0];
-    if (file && (file.type.includes('audio/'))) {
-      onFileUpdate(id, file); // Envoie le fichier à App.jsx
-    } else {
-      alert("Glisse un fichier audio (.mp3, .wav) !");
+
+    const sourcePadId = e.dataTransfer.getData('sourcePadId');
+    if (sourcePadId) {
+      if (sourcePadId !== id) {
+        onSwapPads(sourcePadId, id);
+      }
+      return;
+    }
+
+    const files = Array.from(e.dataTransfer.files).filter(file => 
+      file.type.startsWith('audio/') || file.name.endsWith('.wav') || file.name.endsWith('.mp3')
+    );
+
+    if (files.length > 0) {
+      onFilesDrop(id, files);
     }
   };
 
   const handleFileInput = (e) => {
-    const file = e.target.files[0];
-    if (file) onFileUpdate(id, file);
+    const files = Array.from(e.target.files);
+    if (files.length > 0) {
+      onFilesDrop(id, files);
+    }
   };
 
   return (
     <button 
-      className={`mpc-pad ${estActif ? 'active-hit' : ''} ${isHovered ? 'pad-hover' : ''}`}
-      onClick={handleClick}
+      draggable={true}
+      onDragStart={handleDragStart}
+      className={`mpc-pad ${estActif ? 'active-hit' : ''} ${isHovered ? 'pad-hover' : ''} ${!fichierAudio ? 'pad-empty' : ''}`}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={handlePointerUp}
+      onPointerCancel={handlePointerUp}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -44,16 +88,24 @@ export default function Pad({ id, nom, fichierAudio, touche, jouerSon, estActif,
       <span className="pad-touche">{touche.toUpperCase()}</span>
       <span className="pad-name">{nom}</span>
       
-      {/* Bouton d'upload (dossier) caché dans le coin */}
-      <label className="pad-upload-btn" onClick={(e) => e.stopPropagation()}>
-        <input 
-          type="file" 
-          accept=".mp3,.wav" 
-          style={{ display: 'none' }} 
-          onChange={handleFileInput} 
-        />
-        📁
-      </label>
+      <div className="pad-actions" onPointerDown={(e) => e.stopPropagation()}>
+        {fichierAudio && (
+          <span className="pad-clear-btn" onClick={() => onClearPad(id)} title="Vider ce pad">
+            ×
+          </span>
+        )}
+        
+        <label className="pad-upload-btn" title="Charger des sons">
+          <input 
+            type="file" 
+            accept=".mp3,.wav,audio/*" 
+            multiple 
+            style={{ display: 'none' }} 
+            onChange={handleFileInput} 
+          />
+          📁
+        </label>
+      </div>
     </button>
   );
 }

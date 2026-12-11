@@ -1,57 +1,72 @@
-/* Fond du bureau */
-body {
-  background-color: #1a1a1a;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  min-height: 100vh;
-  margin: 0;
-  font-family: 'Arial', sans-serif;
+/* --- BASE --- */
+* {
+  box-sizing: border-box;
 }
 
-/* Le châssis gris clair/beige Akai */
+body {
+  background-color: #1a1a1a;
+  font-family: 'Arial', sans-serif;
+  overscroll-behavior: none;
+}
+
+/* --- CHÂSSIS MPC --- */
 .mpc-container {
-  background-color: #d8d9d5; 
-  padding: 30px 30px 0 30px;
-  border-radius: 12px;
-  width: 420px;
+  background-color: #d8d9d5;
+  padding: 25px 25px 0 25px;
+  border-radius: 14px;
+  width: 95%;
+  max-width: 480px; /* Format mobile / tablette par défaut */
+  margin: 20px auto;
   box-shadow: 
-    0 25px 50px rgba(0,0,0,0.7), 
+    0 25px 50px rgba(0,0,0,0.8), 
     inset 0 3px 5px rgba(255,255,255,0.9);
   position: relative;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
-/* Le logo / Titre */
 h1 {
   text-align: left;
-  color: #bf2020; 
-  font-size: 1.5rem;
-  margin-top: 0;
-  margin-bottom: 20px;
+  color: #bf2020;
+  font-size: 1.6rem;
+  margin: 0 0 15px 0;
   font-weight: 900;
   letter-spacing: -1px;
 }
 
-/* L'écran LCD noir avec texte jaune/orange */
+/* --- ÉCRAN LCD --- */
 .mpc-screen {
   background-color: #0c0d0e;
   border: 4px solid #2a2a2a;
-  border-radius: 4px;
-  height: 80px;
-  margin-bottom: 20px;
-  padding: 10px;
+  border-radius: 6px;
+  min-height: 110px;
+  margin-bottom: 15px;
+  padding: 12px 15px;
   color: #ffb700;
   font-family: 'Courier New', Courier, monospace;
   font-size: 0.9rem;
   box-shadow: inset 0 0 15px rgba(0,0,0,0.9);
-  overflow-y: auto; /* Permet de scroller si la séquence est longue */
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.mpc-screen p {
+  margin: 8px 0 0 0;
+}
+
+.screen-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
 }
 
 .screen-status {
   display: flex;
-  gap: 15px;
-  margin-bottom: 5px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .rec-indicator {
@@ -60,15 +75,106 @@ h1 {
   animation: blink 1s infinite;
 }
 
+.play-indicator { color: #2eb82e; font-weight: bold; }
+.loop-indicator { color: #ffb700; font-weight: bold; }
+
 @keyframes blink { 
   50% { opacity: 0; } 
 }
 
+.seq-params {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.8rem;
+  text-align: right;
+  color: #ffb700;
+}
+
+.lcd-input {
+  background: transparent;
+  color: #ffb700;
+  border: 1px solid #ffb700;
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  width: 60px;
+  text-align: center;
+  margin-left: 5px;
+  cursor: pointer;
+}
+
+.lcd-input option {
+  background: #0c0d0e;
+}
+
+.countdown-text {
+  color: #ff3333;
+  text-align: center;
+  font-size: 1.6rem;
+  margin: 5px 0 0 0;
+  animation: pulse 0.5s infinite alternate;
+}
+
+@keyframes pulse {
+  from { opacity: 0.7; }
+  to { opacity: 1; text-shadow: 0 0 10px rgba(255, 51, 51, 0.8); }
+}
+
+/* --- TABLE DE MIXAGE --- */
+.mpc-mix-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background-color: #2a2a2a;
+  padding: 12px 15px;
+  border-radius: 6px;
+  margin-bottom: 15px;
+  border: 2px solid #1a1a1a;
+  box-shadow: inset 0 2px 5px rgba(0,0,0,0.5);
+}
+
+.mix-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mix-divider {
+  border: 0;
+  height: 1px;
+  background-color: #444;
+  margin: 2px 0;
+}
+
+.vol-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  flex: 1;
+  justify-content: space-between;
+}
+
+.vol-control span {
+  color: #ffb700;
+}
+
+.vol-control input[type="range"] {
+  accent-color: #bf2020;
+  width: 100%;
+  max-width: 95px;
+  cursor: pointer;
+}
+
 /* --- BOUTONS DE TRANSPORT --- */
 .mpc-controls-bar {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px; /* Espacement ajouté pour séparer Stop, Play et Rec */
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
   margin-bottom: 20px;
 }
 
@@ -76,83 +182,277 @@ h1 {
   background-color: #4a4a4a;
   color: white;
   border: none;
-  padding: 10px 20px;
-  border-radius: 4px;
+  padding: 12px 8px;
+  border-radius: 5px;
   cursor: pointer;
   font-weight: bold;
-  font-size: 0.9rem;
-  box-shadow: 0 5px 0 #2b2b2b, 0 8px 10px rgba(0,0,0,0.2);
+  font-size: 0.78rem;
+  box-shadow: 0 4px 0 #2b2b2b, 0 6px 8px rgba(0,0,0,0.2);
   transition: all 0.05s ease;
+  touch-action: manipulation;
+  text-align: center;
 }
 
 .ctrl-btn:active {
   transform: translateY(3px);
-  box-shadow: 0 2px 0 #2b2b2b, 0 3px 5px rgba(0,0,0,0.2);
+  box-shadow: 0 1px 0 #2b2b2b;
 }
 
 .active-rec {
   background-color: #cc2020;
-  box-shadow: 0 5px 0 #7a1010;
+  box-shadow: 0 4px 0 #7a1010;
   border-bottom: 2px solid #ff6666;
 }
 
-/* Le style vert pour le Play actif */
 .active-play {
   background-color: #2eb82e;
-  box-shadow: 0 5px 0 #145214;
-  color: #fff;
+  box-shadow: 0 4px 0 #145214;
   border-bottom: 2px solid #66ff66;
 }
 
-/* --- LA GRILLE DES PADS --- */
+.active-loop {
+  background-color: #e6a800;
+  box-shadow: 0 4px 0 #997000;
+  color: #111;
+  border-bottom: 2px solid #ffd147;
+}
+
+.clear-btn {
+  background-color: #662222;
+}
+
+.clear-btn:active {
+  background-color: #ff3333;
+}
+
+/* --- GRILLE DES PADS (4x4) --- */
 .pads-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 15px;
-  margin-bottom: 30px;
+  gap: 14px;
+  margin-bottom: 25px;
 }
 
-/* Les Pads style caoutchouc épais */
-.pads-grid button, .mpc-pad {
+.mpc-pad {
+  position: relative;
   background-color: #727578;
   border: 2px solid #5a5d60;
-  border-radius: 6px;
+  border-radius: 8px;
   aspect-ratio: 1 / 1;
-  cursor: pointer;
-  color: rgba(255,255,255,0.5);
+  width: 100%;
+  cursor: grab;
+  color: #ffffff;
   font-size: 0.8rem;
   font-weight: bold;
   text-transform: uppercase;
   box-shadow: 
-    0 8px 0 #4d4f52, 
-    0 10px 15px rgba(0,0,0,0.3);
+    0 7px 0 #4d4f52, 
+    0 10px 15px rgba(0,0,0,0.35);
   transition: all 0.05s ease;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 6px;
+  overflow: hidden;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-/* L'effet de frappe lumineuse (Souris ET Clavier via la classe .active-hit) */
-.pads-grid button:active,
-.pads-grid button.active-hit {
-  transform: translateY(6px);
+.mpc-pad:active {
+  cursor: grabbing;
+}
+
+.mpc-pad:active,
+.active-hit {
+  transform: translateY(5px);
   box-shadow: 
     0 2px 0 #4d4f52, 
-    0 3px 5px rgba(0,0,0,0.3),
-    0 0 15px rgba(0, 208, 255, 0.6), /* Halo lumineux bleu extérieur */
-    inset 0 0 10px rgba(0, 208, 255, 0.4); /* Lueur interne */
+    0 0 18px rgba(0, 208, 255, 0.7), 
+    inset 0 0 12px rgba(0, 208, 255, 0.5); 
   background-color: #828588;
-  color: white;
-  border-color: #00d0ff; /* Bordure bleue type Akai */
-  text-shadow: 0 0 5px #fff;
+  border-color: #00d0ff; 
+  text-shadow: 0 0 6px #fff;
 }
 
-/* Le bandeau de repose-poignet foncé en bas */
+.mpc-pad.pad-empty {
+  background-color: #55585b;
+  color: rgba(255, 255, 255, 0.3);
+}
+
+.pad-name {
+  word-break: break-word;
+  text-align: center;
+  line-height: 1.15;
+}
+
+.pad-touche {
+  position: absolute;
+  top: 5px;
+  left: 7px;
+  font-size: 0.68rem;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.pad-actions {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.mpc-pad:hover .pad-actions {
+  opacity: 1;
+}
+
+.pad-upload-btn {
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.pad-clear-btn {
+  color: #ff6666;
+  font-size: 1rem;
+  font-weight: bold;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pad-hover {
+  background-color: #3a6b8c !important;
+  border-color: #00d0ff !important;
+  transform: scale(1.03);
+}
+
+/* --- REPOSE-POIGNET --- */
 .mpc-palm-rest {
   background-color: #3b3d40;
-  height: 60px;
-  margin-left: -30px;
-  margin-right: -30px;
+  height: 45px;
+  margin-left: -25px;
+  margin-right: -25px;
   border-top: 2px solid #222;
   box-shadow: inset 0 5px 10px rgba(0,0,0,0.4);
+}
+
+/* ===================================================
+   MODE ORDINATEUR / GRAND ÉCRAN (Format Studio Large)
+   =================================================== */
+@media (min-width: 850px) {
+  .mpc-container {
+    max-width: 920px;
+    padding: 30px 35px 0 35px;
+    display: grid;
+    grid-template-columns: 1fr 1.15fr; /* Colonne gauche : contrôles | Colonne droite : 16 pads */
+    column-gap: 35px;
+    align-items: start;
+  }
+
+  .mpc-container h1 {
+    grid-column: 1 / 2;
+    font-size: 1.9rem;
+  }
+
+  .mpc-screen,
+  .mpc-mix-bar,
+  .mpc-controls-bar {
+    grid-column: 1 / 2;
+  }
+
+  /* La grille des 16 pads prend toute la hauteur de la colonne de droite */
+  .pads-grid {
+    grid-column: 2 / 3;
+    grid-row: 1 / 5;
+    gap: 16px;
+    margin-bottom: 30px;
+  }
+
+  .mpc-palm-rest {
+    grid-column: 1 / 3;
+    margin-left: -35px;
+    margin-right: -35px;
+    height: 50px;
+  }
+}
+
+/* ===================================================
+   MODE SMARTPHONE (< 480px)
+   =================================================== */
+@media (max-width: 480px) {
+  .mpc-container {
+    padding: 15px 15px 0 15px;
+    width: 98%;
+  }
+
+  .pad-touche {
+    display: none;
+  }
+
+  .pad-actions {
+    opacity: 0.7;
+  }
+
+  .pads-grid {
+    gap: 8px;
+  }
+
+  .mpc-pad {
+    font-size: 0.65rem;
+  }
+
+  .mpc-palm-rest {
+    margin-left: -15px;
+    margin-right: -15px;
+    height: 30px;
+  }
+}
+/* --- BOUTON & INDICATEUR NOTE REPEAT (ROLL) --- */
+.repeat-indicator {
+  color: #00d0ff;
+  font-weight: bold;
+}
+
+.repeat-btn {
+  background-color: #3d354b;
+  border-bottom: 2px solid #221d2b;
+}
+
+.active-repeat {
+  background-color: #9b4dca;
+  color: #ffffff;
+  box-shadow: 0 3px 0 #5b287a, 0 0 12px rgba(155, 77, 202, 0.7);
+  border-bottom: 2px solid #e0aaff;
+}
+/* --- BOUTONS & INDICATEURS FULL LEVEL / 16 LEVELS --- */
+.full-indicator {
+  color: #ff4d4d;
+  font-weight: bold;
+}
+
+.levels-indicator {
+  color: #00e676;
+  font-weight: bold;
+}
+
+.full-btn,
+.levels-btn {
+  background-color: #3f3b38;
+  border-bottom: 2px solid #24211f;
+}
+
+.active-full {
+  background-color: #d9381e;
+  color: #ffffff;
+  box-shadow: 0 3px 0 #801b0b, 0 0 12px rgba(217, 56, 30, 0.75);
+  border-bottom: 2px solid #ff8a75;
+}
+
+.active-levels {
+  background-color: #00a859;
+  color: #ffffff;
+  box-shadow: 0 3px 0 #005c30, 0 0 12px rgba(0, 168, 89, 0.75);
+  border-bottom: 2px solid #69f0ae;
 }
