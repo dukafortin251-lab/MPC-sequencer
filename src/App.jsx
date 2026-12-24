@@ -485,6 +485,7 @@ export default function App() {
 
   const audioCtxRef = useRef(null);
   const audioBuffersRef = useRef({});
+  const pendingAudioLoadsRef = useRef({});
   const stretchCacheRef = useRef(new Map());
   const activeVoicesRef = useRef([]);
   const waveformCanvasRef = useRef(null);
@@ -535,7 +536,6 @@ export default function App() {
   const activeNoteOnRecordRef = useRef({});
 
   const padsRef = useRef(pads);
-  const masterVolumeRef = useRef(masterVolume);
   const bpmRef = useRef(bpm);
   const barsRef = useRef(bars);
   const sequenceRef = useRef(sequence);
@@ -573,6 +573,107 @@ export default function App() {
     statusTimerRef.current = setTimeout(() => setStatusMessage(''), 1900);
   };
 
+  const clearWarpRestartTimers = (padId = null) => {
+    if (padId) {
+      if (warpRestartTimersRef.current[padId]) {
+        clearTimeout(warpRestartTimersRef.current[padId]);
+        delete warpRestartTimersRef.current[padId];
+      }
+      return;
+    }
+    Object.keys(warpRestartTimersRef.current).forEach((id) => {
+      clearTimeout(warpRestartTimersRef.current[id]);
+      delete warpRestartTimersRef.current[id];
+    });
+  };
+
+  const collectUrlsFromSnapshot = (snapshot, targetSet) => {
+    if (!snapshot) return;
+    snapshot.pads?.forEach((p) => {
+      if (p.fichierAudio) targetSet.add(p.fichierAudio);
+    });
+    snapshot.sequence?.forEach((n) => {
+      if (n.fichier) targetSet.add(n.fichier);
+    });
+  };
+
+  const clearStretchCacheForUrl = (url) => {
+    if (!url) return;
+    for (const key of Array.from(stretchCacheRef.current.keys())) {
+      if (key.startsWith(`${url}|`)) {
+        stretchCacheRef.current.delete(key);
+      }
+    }
+  };
+
+  const isUrlReferencedAnywhere = (url) => {
+    if (!url) return false;
+    if (padsRef.current.some((p) => p.fichierAudio === url)) return true;
+    if (sequenceRef.current.some((n) => n.fichier === url)) return true;
+    if (copiedPadRef.current?.data?.fichierAudio === url) return true;
+    if (
+      historyPastRef.current.some(
+        (snap) =>
+          snap.pads.some((p) => p.fichierAudio === url) ||
+          snap.sequence.some((n) => n.fichier === url)
+      )
+    ) {
+      return true;
+    }
+    if (
+      historyFutureRef.current.some(
+        (snap) =>
+          snap.pads.some((p) => p.fichierAudio === url) ||
+          snap.sequence.some((n) => n.fichier === url)
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const releaseAudioUrl = (url) => {
+    if (!url) return;
+    if (!padsRef.current.some((p) => p.fichierAudio === url)) {
+      clearStretchCacheForUrl(url);
+    }
+    if (!isUrlReferencedAnywhere(url)) {
+      delete audioBuffersRef.current[url];
+      delete pendingAudioLoadsRef.current[url];
+      if (url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  const revokeAllTrackedBlobUrls = () => {
+    const urls = new Set();
+    padsRef.current.forEach((p) => {
+      if (p.fichierAudio) urls.add(p.fichierAudio);
+    });
+    sequenceRef.current.forEach((n) => {
+      if (n.fichier) urls.add(n.fichier);
+    });
+    if (copiedPadRef.current?.data?.fichierAudio) {
+      urls.add(copiedPadRef.current.data.fichierAudio);
+    }
+    historyPastRef.current.forEach((snap) => collectUrlsFromSnapshot(snap, urls));
+    historyFutureRef.current.forEach((snap) => collectUrlsFromSnapshot(snap, urls));
+    urls.forEach((url) => {
+      if (url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+    });
+  };
+
   const syncVoiceLiveParams = (voice, instant = false) => {
     if (!voice || voice.isStopping || !audioCtxRef.current) return;
     const ctx = audioCtxRef.current;
@@ -597,7 +698,7 @@ export default function App() {
     }
 
     const baseVol = fullLevelRef.current ? 1 : padInfo.volume ?? 1;
-    const targetGain = Math.max(0, Math.min(1.5, baseVol * masterVolumeRef.current));
+    const targetGain = Math.max(0, Math.min(1.5, baseVol));
     setParam(voice.gainNode.gain, targetGain);
 
     const baseBuf = audioBuffersRef.current[voice.fichier];
@@ -636,7 +737,6 @@ export default function App() {
 
   useEffect(() => {
     padsRef.current = pads;
-    masterVolumeRef.current = masterVolume;
     fullLevelRef.current = isFullLevelOn;
     bpmRef.current = bpm;
 
@@ -666,7 +766,7 @@ export default function App() {
           (v) => !v.isStopping && v.padId === pad.id && !v.isForcedSlice
         );
         if (playingVoices.length > 0 && (pad.warpMode === 'TIME_STRETCH' || playingVoices.some((v) => v.isStretched))) {
-          if (warpRestartTimersRef.current[pad.id]) clearTimeout(warpRestartTimersRef.current[pad.id]);
+          clearWarpRestartTimers(pad.id);
           warpRestartTimersRef.current[pad.id] = setTimeout(() => {
             delete warpRestartTimersRef.current[pad.id];
             const currentVoice = activeVoicesRef.current.find(
@@ -696,7 +796,7 @@ export default function App() {
         }
       }
     });
-  }, [pads, masterVolume, isFullLevelOn, bpm]);
+  }, [pads, isFullLevelOn, bpm]);
 
   useEffect(() => {
     const activeRepeatIds = Object.keys(repeatTimersRef.current);
@@ -719,19 +819,30 @@ export default function App() {
   };
 
   const getMasterInput = (ctx) => masterBus.attach(ctx) || ctx.destination;
+const preloadAudioBuffer = (url) => {
+    if (!url || audioBuffersRef.current[url]) return Promise.resolve();
+    if (pendingAudioLoadsRef.current[url]) return pendingAudioLoadsRef.current[url];
 
-  const preloadAudioBuffer = async (url) => {
-    if (!url || audioBuffersRef.current[url]) return;
-    try {
-      const ctx = getAudioContext();
-      const response = await fetch(url);
-      const arrayBuffer = await response.arrayBuffer();
-      const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-      audioBuffersRef.current[url] = audioBuffer;
-      setBuffersVersion((v) => v + 1);
-    } catch (e) {
-      console.log(`Impossible de précharger ${url}`, e);
-    }
+    const loadPromise = (async () => {
+      try {
+        const ctx = getAudioContext();
+        const response = await fetch(url);
+        const arrayBuffer = await response.arrayBuffer();
+        const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+        if (pendingAudioLoadsRef.current[url] !== loadPromise) return;
+        audioBuffersRef.current[url] = audioBuffer;
+        setBuffersVersion((v) => v + 1);
+      } catch (e) {
+        console.log(`Impossible de précharger ${url}`, e);
+      } finally {
+        if (pendingAudioLoadsRef.current[url] === loadPromise) {
+          delete pendingAudioLoadsRef.current[url];
+        }
+      }
+    })();
+
+    pendingAudioLoadsRef.current[url] = loadPromise;
+    return loadPromise;
   };
 
   useEffect(() => {
@@ -1172,11 +1283,16 @@ export default function App() {
 
     const baseName = selectedPad.nom.replace(/\s+#\d+$/, '').substring(0, 8);
     const assignedCount = Math.min(currentChopSlices.length, 16 - chopStartPadIndex);
+    const replacedUrls = new Set();
 
     const updated = [...padsRef.current];
     for (let i = 0; i < assignedCount; i++) {
       const targetIdx = chopStartPadIndex + i;
       const slice = currentChopSlices[i];
+      if (updated[targetIdx].fichierAudio) {
+        replacedUrls.add(updated[targetIdx].fichierAudio);
+      }
+      clearWarpRestartTimers(updated[targetIdx].id);
       updated[targetIdx] = {
         ...updated[targetIdx],
         nom: `${baseName} #${i + 1}`,
@@ -1205,6 +1321,7 @@ export default function App() {
 
     padsRef.current = updated;
     setPads(updated);
+    replacedUrls.forEach(releaseAudioUrl);
 
     const nextSelectedId = updated[chopStartPadIndex]?.id || 'pad1';
     lastTouchedPadIdRef.current = nextSelectedId;
@@ -1240,10 +1357,15 @@ export default function App() {
       return;
     }
 
+    const evictedUrls = new Set();
     lastUndoMetaRef.current = { key: coalesceKey, time: now };
     historyPastRef.current.push(createHistorySnapshot(label));
-    if (historyPastRef.current.length > MAX_HISTORY) historyPastRef.current.shift();
+    if (historyPastRef.current.length > MAX_HISTORY) {
+      collectUrlsFromSnapshot(historyPastRef.current.shift(), evictedUrls);
+    }
+    historyFutureRef.current.forEach((snap) => collectUrlsFromSnapshot(snap, evictedUrls));
     historyFutureRef.current = [];
+    evictedUrls.forEach(releaseAudioUrl);
     syncHistoryState();
   };
 
@@ -1336,10 +1458,7 @@ export default function App() {
   };
 
   const applyHistorySnapshot = (snapshot) => {
-    Object.keys(warpRestartTimersRef.current).forEach((padId) => {
-      clearTimeout(warpRestartTimersRef.current[padId]);
-      delete warpRestartTimersRef.current[padId];
-    });
+    clearWarpRestartTimers();
 
     const nextPads = clonePads(snapshot.pads);
     const changedAudioIds = new Set(
@@ -1399,6 +1518,12 @@ export default function App() {
   const stopVoice = (voice, smooth = false) => {
     if (!voice || voice.isStopping) return;
     voice.isStopping = true;
+    const hasOtherActiveSamePad = activeVoicesRef.current.some(
+      (v) => v !== voice && !v.isStopping && v.padId === voice.padId
+    );
+    if (!hasOtherActiveSamePad) {
+      clearWarpRestartTimers(voice.padId);
+    }
     try {
       if (smooth && voice.gainNode && audioCtxRef.current) {
         const now = audioCtxRef.current.currentTime;
@@ -1591,6 +1716,7 @@ export default function App() {
       return;
     }
 
+    const oldUrl = pad.fichierAudio;
     pushUndoSnapshot(null, `SUPPR. ${pad.nom.toUpperCase()}`);
 
     const { id: _id, touche: _touche, ...copyableData } = pad;
@@ -1603,11 +1729,7 @@ export default function App() {
     copiedPadRef.current = clip;
     setCopiedPadData(clip);
 
-    if (warpRestartTimersRef.current[padId]) {
-      clearTimeout(warpRestartTimersRef.current[padId]);
-      delete warpRestartTimersRef.current[padId];
-    }
-
+    clearWarpRestartTimers(padId);
     stopVoicesMatching((v) => v.padId === padId, true);
 
     const nextPads = padsRef.current.map((p, i) =>
@@ -1618,6 +1740,7 @@ export default function App() {
     prevWarpSignaturesRef.current[padId] = getWarpSignature(nextPads[idx]);
     padsRef.current = nextPads;
     setPads(nextPads);
+    releaseAudioUrl(oldUrl);
 
     flashStatus(`✂ SUPPRIMÉ : ${pad.nom.toUpperCase()} (P${idx + 1}) · Ctrl+Z annuler`);
   };
@@ -1631,13 +1754,10 @@ export default function App() {
     const targetIdx = padsRef.current.findIndex((p) => p.id === targetPadId);
     if (targetIdx === -1) return;
 
+    const oldUrl = padsRef.current[targetIdx].fichierAudio;
     pushUndoSnapshot(null, `COLLER ${clip.data.nom.toUpperCase()}`);
 
-    if (warpRestartTimersRef.current[targetPadId]) {
-      clearTimeout(warpRestartTimersRef.current[targetPadId]);
-      delete warpRestartTimersRef.current[targetPadId];
-    }
-
+    clearWarpRestartTimers(targetPadId);
     stopVoicesMatching((v) => v.padId === targetPadId, true);
     prevWarpSignaturesRef.current[targetPadId] = getWarpSignature(clip.data);
 
@@ -1652,6 +1772,7 @@ export default function App() {
     );
     padsRef.current = nextPads;
     setPads(nextPads);
+    releaseAudioUrl(oldUrl);
     setLastTouchedPadId(targetPadId);
     lastTouchedPadIdRef.current = targetPadId;
 
@@ -1686,10 +1807,12 @@ export default function App() {
   };
 
   const clearClipboard = () => {
+    const oldUrl = copiedPadRef.current?.data?.fichierAudio;
     copiedPadRef.current = null;
     setCopiedPadData(null);
     isPasteModeRef.current = false;
     setIsPasteMode(false);
+    releaseAudioUrl(oldUrl);
     flashStatus('PRESSE-PAPIER VIDÉ');
   };
 
@@ -1699,15 +1822,16 @@ export default function App() {
 
     pushUndoSnapshot(null, 'IMPORT SAMPLE');
 
+    const replacedUrls = new Set();
     const updatedPads = [...padsRef.current];
     files.forEach((file, index) => {
       const targetIndex = startIndex + index;
       if (targetIndex < updatedPads.length) {
         const targetPadId = updatedPads[targetIndex].id;
-        if (warpRestartTimersRef.current[targetPadId]) {
-          clearTimeout(warpRestartTimersRef.current[targetPadId]);
-          delete warpRestartTimersRef.current[targetPadId];
+        if (updatedPads[targetIndex].fichierAudio) {
+          replacedUrls.add(updatedPads[targetIndex].fichierAudio);
         }
+        clearWarpRestartTimers(targetPadId);
         stopVoicesMatching((v) => v.padId === targetPadId, true);
         const newAudioUrl = URL.createObjectURL(file);
         const cleanName = file.name.replace(/\.[^/.]+$/, '').substring(0, 12);
@@ -1724,6 +1848,7 @@ export default function App() {
 
     padsRef.current = updatedPads;
     setPads(updatedPads);
+    replacedUrls.forEach(releaseAudioUrl);
   };
 
   const viderPad = (padId) => {
@@ -1731,13 +1856,10 @@ export default function App() {
     const pad = padsRef.current[idx];
     if (!pad || !pad.fichierAudio) return;
 
+    const oldUrl = pad.fichierAudio;
     pushUndoSnapshot(null, `SUPPR. ${pad.nom.toUpperCase()}`);
 
-    if (warpRestartTimersRef.current[padId]) {
-      clearTimeout(warpRestartTimersRef.current[padId]);
-      delete warpRestartTimersRef.current[padId];
-    }
-
+    clearWarpRestartTimers(padId);
     stopVoicesMatching((v) => v.padId === padId, true);
 
     const nextPads = padsRef.current.map((p, i) =>
@@ -1748,6 +1870,7 @@ export default function App() {
     prevWarpSignaturesRef.current[padId] = getWarpSignature(nextPads[idx]);
     padsRef.current = nextPads;
     setPads(nextPads);
+    releaseAudioUrl(oldUrl);
     flashStatus(`🗑 PAD VIDÉ : ${pad.nom.toUpperCase()} (P${idx + 1}) · Ctrl+Z annuler`);
   };
 
@@ -1758,6 +1881,8 @@ export default function App() {
 
     pushUndoSnapshot(null, 'ÉCHANGE PADS');
 
+    clearWarpRestartTimers(sourceId);
+    clearWarpRestartTimers(targetId);
     stopVoicesMatching((v) => v.padId === sourceId || v.padId === targetId, true);
 
     const updatedPads = [...padsRef.current];
@@ -1819,7 +1944,7 @@ export default function App() {
       gain.connect(getMasterInput(ctx));
       osc.frequency.value = isFirstBeat ? 1000 : 600;
       osc.type = 'sine';
-      gain.gain.setValueAtTime(0.5 * masterVolumeRef.current, ctx.currentTime);
+      gain.gain.setValueAtTime(0.5, ctx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
       osc.start(ctx.currentTime);
       osc.stop(ctx.currentTime + 0.05);
@@ -2025,7 +2150,7 @@ export default function App() {
         : padInfo
         ? padInfo.volume
         : 1;
-    gainNode.gain.setValueAtTime(baseVol * masterVolumeRef.current, ctx.currentTime);
+    gainNode.gain.setValueAtTime(baseVol, ctx.currentTime);
     source.playbackRate.setValueAtTime(initialRate, ctx.currentTime);
 
     activeVoicesRef.current.push(voiceRecord);
@@ -2258,6 +2383,7 @@ export default function App() {
     hasSavedRecSnapshotRef.current = false;
     activeNoteOnRecordRef.current = {};
     auditionPlaybackRef.current = null;
+    clearWarpRestartTimers();
     stopAllNoteRepeats();
     clearScheduledTimers();
     stopVoicesMatching(() => true, false);
@@ -2631,6 +2757,32 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      clearWarpRestartTimers();
+      stopAllNoteRepeats();
+      clearScheduledTimers();
+      if (statusTimerRef.current) {
+        clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = null;
+      }
+      auditionPlaybackRef.current = null;
+      stopVoicesMatching(() => true, false);
+      activeVoicesRef.current = [];
+      revokeAllTrackedBlobUrls();
+      stretchCacheRef.current.clear();
+      audioBuffersRef.current = {};
+      pendingAudioLoadsRef.current = {};
+
+      masterBus.detach?.();
+      const ctx = audioCtxRef.current;
+      audioCtxRef.current = null;
+      if (ctx && ctx.state !== 'closed') {
+        ctx.close().catch(() => {});
+      }
+    };
+  }, []);
+
   const isEraseActive = isEraseLatched || isEraseKeyHeld;
 
   const gridInfo = buildGridPositions(bars, bpm, tcDivision, swingPercent);
@@ -2664,11 +2816,11 @@ export default function App() {
   const selectedCutoffHz = cutoffToHz(selectedPad?.filterCutoff ?? 127);
 
   return (
-    <div className="mpc-container">
+    <main className="mpc-container">
       <h1>Mon Mini MPC</h1>
 
-      <div className="mpc-screen">
-        <div className="screen-header">
+      <section className="mpc-screen" aria-label="Écran LCD MPC">
+        <header className="screen-header">
           <div className="screen-status">
             {isRecording && <span className="rec-indicator">● REC</span>}
             {isPlaying && !isRecording && <span className="play-indicator">▶ PLAY</span>}
@@ -2684,8 +2836,9 @@ export default function App() {
 
           <div className="seq-params">
             <div>
-              RATE :{' '}
+              <label htmlFor="seq-rate">RATE :</label>{' '}
               <select
+                id="seq-rate"
                 value={repeatDivision}
                 onChange={(e) => setRepeatDivision(Number(e.target.value))}
                 className="lcd-input"
@@ -2698,8 +2851,9 @@ export default function App() {
               </select>
             </div>
             <div>
-              COUNT :{' '}
+              <label htmlFor="seq-count">COUNT :</label>{' '}
               <select
+                id="seq-count"
                 value={countInBeats}
                 onChange={(e) => setCountInBeats(Number(e.target.value))}
                 className="lcd-input"
@@ -2712,8 +2866,9 @@ export default function App() {
               </select>
             </div>
             <div>
-              BPM :{' '}
+              <label htmlFor="seq-bpm">BPM :</label>{' '}
               <input
+                id="seq-bpm"
                 type="number"
                 min="40"
                 max="240"
@@ -2723,8 +2878,9 @@ export default function App() {
               />
             </div>
             <div>
-              BARS :{' '}
+              <label htmlFor="seq-bars">BARS :</label>{' '}
               <select
+                id="seq-bars"
                 value={bars}
                 onChange={(e) => changeBars(Number(e.target.value))}
                 className="lcd-input"
@@ -2736,7 +2892,7 @@ export default function App() {
               </select>
             </div>
           </div>
-        </div>
+        </header>
 
         <div className="tc-strip">
           <div className="tc-control">
@@ -2807,8 +2963,9 @@ export default function App() {
           <section className="lcd-sample-panel" aria-label="Sample Mode">
             <div className="sample-toolbar">
               <div className="sample-pad-selector">
-                <span className="sample-badge">PAD</span>
+                <label htmlFor="sample-pad-select" className="sample-badge">PAD</label>
                 <select
+                  id="sample-pad-select"
                   value={lastTouchedPadId}
                   onChange={(e) => {
                     lastTouchedPadIdRef.current = e.target.value;
@@ -2847,6 +3004,7 @@ export default function App() {
                   </button>
                 ))}
                 <select
+                  aria-label="Zoom forme d'onde"
                   value={waveformZoom}
                   onChange={(e) => {
                     const z = Number(e.target.value);
@@ -2891,6 +3049,8 @@ export default function App() {
               <canvas
                 ref={waveformCanvasRef}
                 className="waveform-canvas"
+                role="img"
+                aria-label={selectedPad ? `Forme d'onde de ${selectedPad.nom}` : "Forme d'onde du sample"}
                 onPointerDown={handleWaveformPointerDown}
                 onPointerMove={handleWaveformPointerMove}
                 onPointerUp={handleWaveformPointerUp}
@@ -2899,8 +3059,9 @@ export default function App() {
 
             {waveformZoom > 1 && (
               <div className="waveform-scroll-row">
-                <span>SCROLL :</span>
+                <label htmlFor="waveform-scroll">SCROLL :</label>
                 <input
+                  id="waveform-scroll"
                   type="range"
                   min="0"
                   max={Math.max(0, 1 - 1 / waveformZoom)}
@@ -2915,7 +3076,9 @@ export default function App() {
               <div className="trim-controls-grid">
                 <div className="trim-param-box">
                   <div className="trim-param-header">
-                    <span className="trim-label-start">START : {trimStartSec.toFixed(3)}s</span>
+                    <label htmlFor="trim-start-slider" className="trim-label-start">
+                      START : {trimStartSec.toFixed(3)}s
+                    </label>
                     <div className="nudge-btns">
                       <button
                         type="button"
@@ -2934,6 +3097,7 @@ export default function App() {
                     </div>
                   </div>
                   <input
+                    id="trim-start-slider"
                     type="range"
                     min="0"
                     max="0.99"
@@ -2946,7 +3110,9 @@ export default function App() {
 
                 <div className="trim-param-box">
                   <div className="trim-param-header">
-                    <span className="trim-label-end">END : {trimEndSec.toFixed(3)}s</span>
+                    <label htmlFor="trim-end-slider" className="trim-label-end">
+                      END : {trimEndSec.toFixed(3)}s
+                    </label>
                     <div className="nudge-btns">
                       <button
                         type="button"
@@ -2965,6 +3131,7 @@ export default function App() {
                     </div>
                   </div>
                   <input
+                    id="trim-end-slider"
                     type="range"
                     min="0.01"
                     max="1"
@@ -3110,8 +3277,9 @@ export default function App() {
                     </select>
                   </div>
 
-                  <label className="chop-checkbox">
+                  <label className="chop-checkbox" htmlFor="chop-auto-choke">
                     <input
+                      id="chop-auto-choke"
                       type="checkbox"
                       checked={chopAutoChoke}
                       onChange={(e) => setChopAutoChoke(e.target.checked)}
@@ -3135,13 +3303,14 @@ export default function App() {
               <div className="lcd-param-grid">
                 <div className={`lcd-param-card ${selectedPitchInfo.isWarpLocked ? 'card-disabled' : ''}`}>
                   <div className="trim-param-header">
-                    <span className="param-title">K1 · SEMI TUNE</span>
+                    <label htmlFor="tune-semi-slider" className="param-title">K1 · SEMI TUNE</label>
                     <span className="midi-val-badge">
                       {selectedPitchInfo.semiRounded > 0 ? '+' : ''}
                       {selectedPitchInfo.semiRounded} ST
                     </span>
                   </div>
                   <input
+                    id="tune-semi-slider"
                     type="range"
                     min="-24"
                     max="24"
@@ -3162,13 +3331,14 @@ export default function App() {
 
                 <div className={`lcd-param-card ${selectedPitchInfo.isWarpLocked ? 'card-disabled' : ''}`}>
                   <div className="trim-param-header">
-                    <span className="param-title">K2 · FINE TUNE</span>
+                    <label htmlFor="tune-fine-slider" className="param-title">K2 · FINE TUNE</label>
                     <span className="midi-val-badge">
                       {selectedPitchInfo.centsRounded > 0 ? '+' : ''}
                       {selectedPitchInfo.centsRounded} ct
                     </span>
                   </div>
                   <input
+                    id="tune-fine-slider"
                     type="range"
                     min="-90"
                     max="90"
@@ -3225,6 +3395,7 @@ export default function App() {
                     {selectedPad.warpSync === 'PCT' && (
                       <div className="tc-control warp-slider">
                         <input
+                          aria-label="Pourcentage Warp"
                           type="range"
                           min="50"
                           max="200"
@@ -3351,8 +3522,9 @@ export default function App() {
 
                 <div className="lcd-param-card">
                   <div className="trim-param-header">
-                    <span className="param-title">K2 · MUTE GROUP</span>
+                    <label htmlFor="mode-mute-group" className="param-title">K2 · MUTE GROUP</label>
                     <select
+                      id="mode-mute-group"
                       className="lcd-input"
                       value={selectedPad.muteGroup}
                       onChange={(e) => modifierOptionPad(selectedPad.id, { muteGroup: e.target.value }, null, 'MUTE GRP')}
@@ -3369,12 +3541,13 @@ export default function App() {
 
                 <div className="lcd-param-card">
                   <div className="trim-param-header">
-                    <span className="param-title">K3 · OFFSET</span>
+                    <label htmlFor="mode-offset-slider" className="param-title">K3 · OFFSET</label>
                     <span className="midi-val-badge">
                       {selectedPad.offsetPercent}% ({selectedOffsetMs} ms)
                     </span>
                   </div>
                   <input
+                    id="mode-offset-slider"
                     type="range"
                     min="0"
                     max="100"
@@ -3394,10 +3567,11 @@ export default function App() {
 
                 <div className="lcd-param-card card-wide">
                   <div className="trim-param-header">
-                    <span className="param-title">PAN (STÉRÉO)</span>
+                    <label htmlFor="mode-pan-slider" className="param-title">PAN (STÉRÉO)</label>
                     <span className="midi-val-badge">{formatPan(selectedPad.pan)}</span>
                   </div>
                   <input
+                    id="mode-pan-slider"
                     type="range"
                     min="-50"
                     max="50"
@@ -3486,12 +3660,13 @@ export default function App() {
 
                 <div className={`lcd-param-card ${selectedPad.filterType === 'OFF' ? 'card-disabled' : ''}`}>
                   <div className="trim-param-header">
-                    <span className="param-title">K1 · CUTOFF</span>
+                    <label htmlFor="filter-cutoff-slider" className="param-title">K1 · CUTOFF</label>
                     <span className="midi-val-badge">
                       {selectedPad.filterCutoff} · {formatHz(selectedCutoffHz)}
                     </span>
                   </div>
                   <input
+                    id="filter-cutoff-slider"
                     type="range"
                     min="0"
                     max="127"
@@ -3512,10 +3687,11 @@ export default function App() {
 
                 <div className={`lcd-param-card ${selectedPad.filterType === 'OFF' ? 'card-disabled' : ''}`}>
                   <div className="trim-param-header">
-                    <span className="param-title">K2 · RESO</span>
+                    <label htmlFor="filter-reso-slider" className="param-title">K2 · RESO</label>
                     <span className="midi-val-badge">{selectedPad.filterReso} / 127</span>
                   </div>
                   <input
+                    id="filter-reso-slider"
                     type="range"
                     min="0"
                     max="127"
@@ -3668,10 +3844,21 @@ export default function App() {
                           return (
                             <div
                               key={cellKey}
+                              role="button"
+                              tabIndex={0}
+                              aria-pressed={hasNote}
+                              aria-label={`${pad.nom}, pas ${stepIdx + 1}`}
                               className={`grid-cell ${isBeatStart ? 'beat-start' : ''} ${
                                 isCurrentHead ? 'playhead-col' : ''
                               } ${dragOverCellKey === cellKey ? 'grid-cell-over' : ''}`}
                               onClick={() => handleToggleGridCell(pad.id, stepIdx)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  handleToggleGridCell(pad.id, stepIdx);
+                                }
+                              }}
                               onDragOver={(e) => handleGridCellDragOver(e, cellKey)}
                               onDragLeave={() => {
                                 if (dragOverCellKey === cellKey) setDragOverCellKey(null);
@@ -3709,15 +3896,16 @@ export default function App() {
             </p>
           </section>
         )}
-      </div>
+      </section>
 
       <MasterBus />
 
-      <div className="mpc-mix-bar">
+      <section className="mpc-mix-bar" aria-label="Mixage et presse-papier">
         <div className="mix-row">
           <div className="vol-control">
-            <label>MASTER VOL</label>
+            <label htmlFor="master-vol-slider">MASTER VOL</label>
             <input
+              id="master-vol-slider"
               type="range"
               min="0"
               max="1"
@@ -3734,13 +3922,14 @@ export default function App() {
         <hr className="mix-divider" />
         <div className="mix-row">
           <div className="vol-control">
-            <label>
+            <label htmlFor="pad-vol-slider">
               VOL PAD :{' '}
               <span>
                 {isFullLevelOn ? 'MAX (100%)' : selectedPad ? selectedPad.nom.toUpperCase() : ''}
               </span>
             </label>
             <input
+              id="pad-vol-slider"
               type="range"
               min="0"
               max="1"
@@ -3931,10 +4120,11 @@ export default function App() {
             </span>
           )}
         </div>
-      </div>
+      </section>
 
-      <div className="mpc-controls-bar">
+      <nav className="mpc-controls-bar" aria-label="Contrôles transport et performance">
         <button
+          type="button"
           className={`ctrl-btn sample-btn ${isSampleEditOpen ? 'active-sample' : ''}`}
           onClick={() => setIsSampleEditOpen((prev) => { if (!prev) setIsGridOpen(false); return !prev; })}
           title="Ouvrir Sample Mode : TRIM / CHOP / TUNE / MODE / FILTER (touche N)"
@@ -3942,6 +4132,7 @@ export default function App() {
           ✂ SAMPLE
         </button>
         <button
+          type="button"
           className="ctrl-btn undo-btn"
           onClick={handleUndo}
           disabled={historyState.past === 0}
@@ -3950,6 +4141,7 @@ export default function App() {
           ↩ UNDO{historyState.past > 0 ? ` (${historyState.past})` : ''}
         </button>
         <button
+          type="button"
           className="ctrl-btn undo-btn"
           onClick={handleRedo}
           disabled={historyState.future === 0}
@@ -3958,6 +4150,7 @@ export default function App() {
           ↪ REDO{historyState.future > 0 ? ` (${historyState.future})` : ''}
         </button>
         <button
+          type="button"
           className={`ctrl-btn erase-btn ${isEraseActive ? 'active-erase' : ''}`}
           onClick={() => {
             setIsEraseLatched((prev) => {
@@ -3974,33 +4167,38 @@ export default function App() {
           🧹 ERASE
         </button>
         <button
+          type="button"
           className={`ctrl-btn tc-btn ${isInputQuantizeOn ? 'active-tc' : ''}`}
           onClick={applyTimingCorrect}
         >
           📐 TC
         </button>
         <button
+          type="button"
           className={`ctrl-btn grid-btn ${isGridOpen ? 'active-grid' : ''}`}
           onClick={() => setIsGridOpen((prev) => { if (!prev) setIsSampleEditOpen(false); return !prev; })}
         >
           ⊞ GRID
         </button>
-        <button className="ctrl-btn clear-btn" onClick={clearSequence}>
+        <button type="button" className="ctrl-btn clear-btn" onClick={clearSequence}>
           🗑 CLEAR
         </button>
         <button
+          type="button"
           className={`ctrl-btn ${isMetronomeOn ? 'active-loop' : ''}`}
           onClick={toggleMetronome}
         >
           {isMetronomeOn ? '🔊 CLICK' : '🔈 CLICK'}
         </button>
         <button
+          type="button"
           className={`ctrl-btn tap-btn ${isTapping ? 'active-tap' : ''}`}
           onPointerDown={handleTapTempo}
         >
           ⏱ TAP TEMPO
         </button>
         <button
+          type="button"
           className={`ctrl-btn repeat-btn ${isNoteRepeatOn ? 'active-repeat' : ''}`}
           onClick={() => {
             if (isNoteRepeatOn) stopAllNoteRepeats();
@@ -4010,12 +4208,14 @@ export default function App() {
           ⚡ NOTE REPEAT
         </button>
         <button
+          type="button"
           className={`ctrl-btn full-btn ${isFullLevelOn ? 'active-full' : ''}`}
           onClick={() => setIsFullLevelOn(!isFullLevelOn)}
         >
           🔊 FULL LEVEL
         </button>
         <button
+          type="button"
           className={`ctrl-btn levels-btn ${is16LevelsOn ? 'active-levels' : ''}`}
           onClick={() => {
             setIs16LevelsOn((prev) => {
@@ -4032,29 +4232,32 @@ export default function App() {
           🎹 16 LEVELS
         </button>
         <button
+          type="button"
           className={`ctrl-btn ${isLooping ? 'active-loop' : ''}`}
           onClick={() => setIsLooping(!isLooping)}
         >
           🔁 LOOP
         </button>
-        <button className="ctrl-btn" onClick={stopSequence}>
+        <button type="button" className="ctrl-btn" onClick={stopSequence}>
           ■ STOP
         </button>
         <button
+          type="button"
           className={`ctrl-btn ${isPlaying ? 'active-play' : ''}`}
           onClick={playSequence}
         >
           ▶ PLAY
         </button>
         <button
+          type="button"
           className={`ctrl-btn ${isRecording ? 'active-rec' : ''}`}
           onClick={toggleRec}
         >
           ● REC
         </button>
-      </div>
+      </nav>
 
-      <div className="pads-grid">
+      <section className="pads-grid" aria-label="Grille de 16 pads">
         {pads.map((pad, idx) => {
           const semitone = idx - 7;
           const semitoneLabel =
@@ -4092,9 +4295,9 @@ export default function App() {
             />
           );
         })}
-      </div>
+      </section>
 
-      <div className="mpc-palm-rest"></div>
-    </div>
+      <div className="mpc-palm-rest" aria-hidden="true"></div>
+    </main>
   );
 }

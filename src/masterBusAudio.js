@@ -13,7 +13,7 @@ function createMasterBusAudio() {
     ...MASTER_PRESETS.GLUE,
     activePreset: 'GLUE',
     limiterOn: true,
-    volume: 1.0,
+    volume: 0.8,
   };
 
   let ctx = null;
@@ -108,6 +108,19 @@ function createMasterBusAudio() {
     return input;
   }
 
+  function detach() {
+    [input, dryGain, wetGain, compressor, makeupGain, masterVolume, safetyLimiter, analyserL, analyserR]
+      .forEach((node) => {
+        try {
+          node?.disconnect();
+        } catch {}
+      });
+    ctx = null;
+    input = null;
+    analyserL = null;
+    analyserR = null;
+  }
+
   function measure(analyser, buf) {
     analyser.getFloatTimeDomainData(buf);
     let sumSq = 0;
@@ -125,6 +138,7 @@ function createMasterBusAudio() {
 
   return {
     attach,
+    detach,
     get input() {
       return input;
     },
