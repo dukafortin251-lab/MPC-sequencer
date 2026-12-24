@@ -3,6 +3,7 @@ import Pad from './components/Pad.jsx';
 import './App.css';
 import MasterBus from './MasterBus';
 import { masterBus } from './masterBusAudio';
+import { deleteRecording, loadRecordings, saveRecording } from './recordingStorage';
 
 const PAD_DEFAULTS = {
   volume: 1,
@@ -430,6 +431,9 @@ function applyFilterParamsToVoice(voice, padInfo, ctxNow, instant = false) {
 }
 
 export default function App() {
+  const [layoutMode, setLayoutMode] = useState('studio');
+  const [currentScreen, setCurrentScreen] = useState('screen');
+  const [isShiftHeld, setIsShiftHeld] = useState(false);
   const [pads, setPads] = useState(initialPads);
   const [sequence, setSequence] = useState([]);
   const [isRecording, setIsRecording] = useState(false);
@@ -482,6 +486,10 @@ export default function App() {
   const [bars, setBars] = useState(2);
   const [masterVolume, setMasterVolume] = useState(() => masterBus.getState().volume ?? 0.8);
   const [lastTouchedPadId, setLastTouchedPadId] = useState('pad8');
+  const [isAudioRecording, setIsAudioRecording] = useState(false);
+  const [isSavingRecording, setIsSavingRecording] = useState(false);
+  const [savedRecordings, setSavedRecordings] = useState([]);
+  const [recordingError, setRecordingError] = useState('');
 
   const audioCtxRef = useRef(null);
   const audioBuffersRef = useRef({});
@@ -491,6 +499,10 @@ export default function App() {
   const waveformCanvasRef = useRef(null);
   const dragWaveformRef = useRef(null);
   const auditionPlaybackRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const recordingTapRef = useRef(null);
+  const recordingChunksRef = useRef([]);
+  const recordingStartedAtRef = useRef(0);
   const prevWarpSignaturesRef = useRef({});
   const warpRestartTimersRef = useRef({});
 
@@ -539,6 +551,8 @@ export default function App() {
   const bpmRef = useRef(bpm);
   const barsRef = useRef(bars);
   const sequenceRef = useRef(sequence);
+  const keyboardActionsRef = useRef({});
+  const keyboardPadPressesRef = useRef(new Set());
 
   useEffect(() => { copiedPadRef.current = copiedPadData; }, [copiedPadData]);
   useEffect(() => { isPasteModeRef.current = isPasteMode; }, [isPasteMode]);
@@ -850,6 +864,29 @@ const preloadAudioBuffer = (url) => {
       if (pad.fichierAudio) preloadAudioBuffer(pad.fichierAudio);
     });
   }, [pads]);
+
+  useEffect(() => {
+    let isMounted = true;
+    loadRecordings()
+      .then((recordings) => {
+        if (!isMounted) return;
+        setSavedRecordings((current) => {
+          const merged = new Map(
+            recordings.map((recording) => [recording.id, { ...recording, isStored: true }])
+          );
+          current.forEach((recording) => merged.set(recording.id, recording));
+          return Array.from(merged.values()).sort((a, b) => b.createdAt - a.createdAt);
+        });
+      })
+      .catch((error) => {
+        if (isMounted) {
+          setRecordingError(`Mémoire locale indisponible : ${error.message}`);
+        }
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     const preventDefault = (e) => e.preventDefault();
@@ -1327,6 +1364,7 @@ const preloadAudioBuffer = (url) => {
     lastTouchedPadIdRef.current = nextSelectedId;
     setLastTouchedPadId(nextSelectedId);
     setIsSampleEditOpen(false);
+    setCurrentScreen('screen');
     flashStatus(`✂ ${assignedCount} CHOPS ASSIGNÉS (MUTE GRP 1)`);
   };
 
@@ -2281,7 +2319,13 @@ const preloadAudioBuffer = (url) => {
     }, intervalMs);
   };
 
-  const handlePadDown = (nom, fichier, id, forceRepeat = false) => {
+  const handlePadDown = (nom, fichier, id, shiftKey = false) => {
+    if (shiftKey) {
+      const padIndex = padsRef.current.findIndex((pad) => pad.id === id);
+      if (padIndex !== -1) keyboardActionsRef.current.runShiftAction?.(padIndex);
+      return;
+    }
+
     if (isEraseLatchedRef.current || isEraseKeyHeldRef.current) {
       eraseNotesForPad(id);
       return;
@@ -2294,7 +2338,7 @@ const preloadAudioBuffer = (url) => {
 
     ajouterSon(nom, fichier, id);
 
-    if (noteRepeatRef.current || forceRepeat) {
+    if (noteRepeatRef.current) {
       startRepeatInterval(id);
     }
   };
@@ -2425,6 +2469,141 @@ const preloadAudioBuffer = (url) => {
       setIsRecording(true);
       isRecordingRef.current = true;
       playSequence();
+    }
+  };
+
+  const downloadRecording = (recording) => {
+    const url = URL.createObjectURL(recording.blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = recording.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const removeRecording = async (id) => {
+    const recording = savedRecordings.find((item) => item.id === id);
+    if (!recording) return;
+    try {
+      if (recording.isStored) await deleteRecording(id);
+      setSavedRecordings((current) => current.filter((recording) => recording.id !== id));
+      setRecordingError('');
+    } catch (error) {
+      setRecordingError(`Suppression impossible : ${error.message}`);
+    }
+  };
+
+  const startAudioRecording = () => {
+    if (isAudioRecording || isSavingRecording) return;
+    setRecordingError('');
+
+    let tap;
+    try {
+      const Recorder = window.MediaRecorder;
+      if (typeof Recorder !== 'function') {
+        throw new Error('L’enregistrement audio n’est pas pris en charge par ce navigateur.');
+      }
+
+      getAudioContext();
+      tap = masterBus.createRecordingStream();
+      const formats = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
+      const mimeType = formats.find(
+        (format) => typeof Recorder.isTypeSupported === 'function' && Recorder.isTypeSupported(format)
+      );
+      const recorder = mimeType
+        ? new Recorder(tap.stream, { mimeType })
+        : new Recorder(tap.stream);
+
+      recordingChunksRef.current = [];
+      recordingTapRef.current = tap;
+      mediaRecorderRef.current = recorder;
+
+      recorder.onstart = () => {
+        recordingStartedAtRef.current = Date.now();
+      };
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) recordingChunksRef.current.push(event.data);
+      };
+      recorder.onerror = (event) => {
+        const message = event.error?.message || 'Erreur pendant la capture audio.';
+        recorder.onstop = null;
+        recordingChunksRef.current = [];
+        if (recorder.state !== 'inactive') recorder.stop();
+        tap.disconnect();
+        recordingTapRef.current = null;
+        mediaRecorderRef.current = null;
+        setIsAudioRecording(false);
+        setRecordingError(message);
+      };
+      recorder.onstop = async () => {
+        const chunks = recordingChunksRef.current;
+        recordingChunksRef.current = [];
+        tap.disconnect();
+        recordingTapRef.current = null;
+        mediaRecorderRef.current = null;
+        setIsAudioRecording(false);
+
+        const type = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(chunks, { type });
+        if (!blob.size) {
+          setRecordingError('Aucun son capturé. Lance la séquence ou joue un pad avant d’enregistrer.');
+          return;
+        }
+
+        const extension = type.includes('ogg') ? 'ogg' : type.includes('mp4') ? 'm4a' : 'webm';
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const id =
+          typeof window.crypto?.randomUUID === 'function'
+            ? window.crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const recording = {
+          id,
+          name: `Mini-MPC_${timestamp}.${extension}`,
+          blob,
+          mimeType: type,
+          createdAt: Date.now(),
+          durationMs: Date.now() - recordingStartedAtRef.current,
+          isStored: false,
+        };
+
+        setSavedRecordings((current) => [recording, ...current]);
+        setIsSavingRecording(true);
+        try {
+          await saveRecording(recording);
+          setSavedRecordings((current) =>
+            current.map((item) => (item.id === id ? { ...item, isStored: true } : item))
+          );
+          setRecordingError('');
+          flashStatus('ENREGISTREMENT SAUVEGARDÉ DANS LA MÉMOIRE MPC');
+        } catch (error) {
+          setRecordingError(
+            `Mémoire locale indisponible : ${error.message}. La prise reste téléchargeable tant que cette page est ouverte.`
+          );
+        } finally {
+          setIsSavingRecording(false);
+        }
+      };
+
+      recorder.start(250);
+      setIsAudioRecording(true);
+    } catch (error) {
+      tap?.disconnect();
+      recordingTapRef.current = null;
+      mediaRecorderRef.current = null;
+      setIsAudioRecording(false);
+      setRecordingError(error.message || 'Impossible de démarrer l’enregistrement audio.');
+    }
+  };
+
+  const stopAudioRecording = () => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state === 'inactive') return;
+    try {
+      recorder.stop();
+    } catch (error) {
+      setRecordingError(error.message || 'Impossible d’arrêter l’enregistrement audio.');
     }
   };
 
@@ -2579,8 +2758,126 @@ const preloadAudioBuffer = (url) => {
     commitSequence(nextSeq);
   };
 
+  const navigateToScreen = (screen) => {
+    setCurrentScreen(screen);
+    setIsSampleEditOpen(screen === 'sample');
+    setIsGridOpen(screen === 'grid');
+  };
+
+  const toggleSampleScreen = () => {
+    navigateToScreen(isSampleEditOpen ? 'screen' : 'sample');
+  };
+
+  const toggleGridScreen = () => {
+    navigateToScreen(isGridOpen ? 'screen' : 'grid');
+  };
+
+  const toggleErase = () => {
+    setIsEraseLatched((prev) => {
+      const next = !prev;
+      isEraseLatchedRef.current = next;
+      if (next) {
+        isPasteModeRef.current = false;
+        setIsPasteMode(false);
+      }
+      return next;
+    });
+  };
+
+  const toggleNoteRepeat = () => {
+    setIsNoteRepeatOn((prev) => {
+      const next = !prev;
+      noteRepeatRef.current = next;
+      if (!next) stopAllNoteRepeats();
+      return next;
+    });
+  };
+
+  const toggleFullLevel = () => setIsFullLevelOn((prev) => !prev);
+
+  const toggle16Levels = () => {
+    setIs16LevelsOn((prev) => {
+      const next = !prev;
+      is16LevelsRef.current = next;
+      if (next) {
+        isPasteModeRef.current = false;
+        setIsPasteMode(false);
+      }
+      return next;
+    });
+  };
+
+  const toggleLoop = () => {
+    setIsLooping((prev) => {
+      isLoopingRef.current = !prev;
+      return !prev;
+    });
+  };
+
+  const screenIds = ['screen', 'sample', 'grid', 'mix', 'master'];
+  const keyboardActions = {
+    layoutMode,
+    navigateBy: (direction) => {
+      if (layoutMode !== 'focus') return;
+      const index = screenIds.indexOf(currentScreen);
+      navigateToScreen(screenIds[(index + direction + screenIds.length) % screenIds.length]);
+    },
+    runShiftAction: (index) => {
+      const actions = [
+        toggleSampleScreen,
+        handleUndo,
+        handleRedo,
+        toggleErase,
+        applyTimingCorrect,
+        toggleGridScreen,
+        clearSequence,
+        toggleMetronome,
+        handleTapTempo,
+        toggleNoteRepeat,
+        toggleFullLevel,
+        toggle16Levels,
+        toggleLoop,
+        stopSequence,
+        playSequence,
+        toggleRec,
+      ];
+      actions[index]?.();
+    },
+    handleUndo,
+    handleRedo,
+    couperPad,
+    copierPad,
+    collerPad,
+    flashStatus,
+    updatePadTrim,
+    dropManualMarkerAtPlayhead,
+    stopSequence,
+    playSequence,
+    toggleRec,
+    toggleLoop,
+    handleTapTempo,
+    toggleFullLevel,
+    toggle16Levels,
+    applyTimingCorrect,
+    toggleGridScreen,
+    toggleSampleScreen,
+    auditionSelectedSample,
+    handlePadDown,
+    handlePadUp,
+    stopAllNoteRepeats,
+  };
+
+  useEffect(() => {
+    keyboardActionsRef.current = keyboardActions;
+  });
+
   useEffect(() => {
     const handleKeyDown = (e) => {
+      const actions = keyboardActionsRef.current;
+      if (e.key === 'Shift') {
+        setIsShiftHeld(true);
+        return;
+      }
       const targetTag = e.target.tagName;
       const targetType = (e.target.type || '').toLowerCase();
       const isTextField =
@@ -2591,22 +2888,30 @@ const preloadAudioBuffer = (url) => {
       if (isTextField) return;
 
       if (e.ctrlKey || e.metaKey) {
+        if (
+          actions.layoutMode === 'focus' &&
+          (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+        ) {
+          e.preventDefault();
+          actions.navigateBy(e.key === 'ArrowRight' ? 1 : -1);
+          return;
+        }
         const lower = e.key.toLowerCase();
         if (lower === 'z' && !e.shiftKey) {
           e.preventDefault();
-          handleUndo();
+          actions.handleUndo();
           return;
         }
         if ((lower === 'z' && e.shiftKey) || lower === 'y') {
           e.preventDefault();
-          handleRedo();
+          actions.handleRedo();
           return;
         }
         if (lower === 'x' && !e.shiftKey) {
           const selectedText = window.getSelection?.()?.toString();
           if (!selectedText && !e.repeat) {
             e.preventDefault();
-            couperPad(lastTouchedPadIdRef.current);
+            actions.couperPad(lastTouchedPadIdRef.current);
           }
           return;
         }
@@ -2614,14 +2919,14 @@ const preloadAudioBuffer = (url) => {
           const selectedText = window.getSelection?.()?.toString();
           if (!selectedText && !e.repeat) {
             e.preventDefault();
-            copierPad(lastTouchedPadIdRef.current);
+            actions.copierPad(lastTouchedPadIdRef.current);
           }
           return;
         }
         if (lower === 'v' && !e.shiftKey) {
           if (!e.repeat) {
             e.preventDefault();
-            collerPad(lastTouchedPadIdRef.current);
+            actions.collerPad(lastTouchedPadIdRef.current);
           }
           return;
         }
@@ -2640,7 +2945,7 @@ const preloadAudioBuffer = (url) => {
         e.preventDefault();
         isPasteModeRef.current = false;
         setIsPasteMode(false);
-        flashStatus('MODE COLLER DÉSACTIVÉ');
+        actions.flashStatus('MODE COLLER DÉSACTIVÉ');
         return;
       }
 
@@ -2649,17 +2954,12 @@ const preloadAudioBuffer = (url) => {
         const pad = padsRef.current.find((p) => p.id === lastTouchedPadIdRef.current);
         if (!pad) return;
         const delta = e.key === 'ArrowRight' ? 0.005 : -0.005;
-        if (e.shiftKey) updatePadTrim(pad.id, pad.trimStart ?? 0, (pad.trimEnd ?? 1) + delta);
-        else updatePadTrim(pad.id, (pad.trimStart ?? 0) + delta, pad.trimEnd ?? 1);
+        if (e.shiftKey) actions.updatePadTrim(pad.id, pad.trimStart ?? 0, (pad.trimEnd ?? 1) + delta);
+        else actions.updatePadTrim(pad.id, (pad.trimStart ?? 0) + delta, pad.trimEnd ?? 1);
         return;
       }
 
       if (e.repeat) return;
-
-      if (e.key === 'Shift') {
-        setIsNoteRepeatOn(true);
-        return;
-      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -2669,49 +2969,37 @@ const preloadAudioBuffer = (url) => {
           chopModeRef.current === 'MANUAL' &&
           isAuditioningChopRef.current
         ) {
-          dropManualMarkerAtPlayhead();
+          actions.dropManualMarkerAtPlayhead();
           return;
         }
-        if (isPlayingRef.current || isCountingRef.current) stopSequence();
-        else playSequence();
+        if (isPlayingRef.current || isCountingRef.current) actions.stopSequence();
+        else actions.playSequence();
         return;
       }
-      if (e.code === 'Enter') { e.preventDefault(); toggleRec(); return; }
-      if (e.code === 'Backspace') { e.preventDefault(); setIsLooping((prev) => !prev); return; }
+      if (e.code === 'Enter') { e.preventDefault(); actions.toggleRec(); return; }
+      if (e.code === 'Backspace') { e.preventDefault(); actions.toggleLoop(); return; }
 
       const key = e.key.toLowerCase();
-      if (key === 't') { e.preventDefault(); handleTapTempo(); return; }
-      if (key === 'l') { e.preventDefault(); setIsFullLevelOn((prev) => !prev); return; }
-      if (key === 'm') {
-        e.preventDefault();
-        setIs16LevelsOn((prev) => {
-          const next = !prev;
-          is16LevelsRef.current = next;
-          if (next) {
-            isPasteModeRef.current = false;
-            setIsPasteMode(false);
-          }
-          return next;
-        });
-        return;
-      }
-      if (key === 'u') { e.preventDefault(); handleUndo(); return; }
-      if (key === 'y') { e.preventDefault(); handleRedo(); return; }
+      if (key === 't') { e.preventDefault(); actions.handleTapTempo(); return; }
+      if (key === 'l') { e.preventDefault(); actions.toggleFullLevel(); return; }
+      if (key === 'm') { e.preventDefault(); actions.toggle16Levels(); return; }
+      if (key === 'u') { e.preventDefault(); actions.handleUndo(); return; }
+      if (key === 'y') { e.preventDefault(); actions.handleRedo(); return; }
       if (key === 'b') { e.preventDefault(); isEraseKeyHeldRef.current = true; setIsEraseKeyHeld(true); return; }
-      if (key === 'o') { e.preventDefault(); applyTimingCorrect(); return; }
+      if (key === 'o') { e.preventDefault(); actions.applyTimingCorrect(); return; }
       if (key === 'i') {
         e.preventDefault();
-        setIsGridOpen((prev) => { if (!prev) setIsSampleEditOpen(false); return !prev; });
+        actions.toggleGridScreen();
         return;
       }
       if (key === 'n') {
         e.preventDefault();
-        setIsSampleEditOpen((prev) => { if (!prev) setIsGridOpen(false); return !prev; });
+        actions.toggleSampleScreen();
         return;
       }
       if (key === 'p') {
         e.preventDefault();
-        auditionSelectedSample(
+        actions.auditionSelectedSample(
           isSampleEditOpenRef.current &&
             sampleEditTabRef.current === 'CHOP' &&
             chopModeRef.current === 'MANUAL'
@@ -2721,14 +3009,14 @@ const preloadAudioBuffer = (url) => {
 
       const padTrouve = padsRef.current.find((p) => p.touche === key);
       if (padTrouve) {
-        handlePadDown(padTrouve.nom, padTrouve.fichierAudio, padTrouve.id, e.shiftKey);
+        if (!e.shiftKey) keyboardPadPressesRef.current.add(key);
+        actions.handlePadDown(padTrouve.nom, padTrouve.fichierAudio, padTrouve.id, e.shiftKey);
       }
     };
 
     const handleKeyUp = (e) => {
       if (e.key === 'Shift') {
-        setIsNoteRepeatOn(false);
-        stopAllNoteRepeats();
+        setIsShiftHeld(false);
         return;
       }
       const key = e.key.toLowerCase();
@@ -2738,11 +3026,14 @@ const preloadAudioBuffer = (url) => {
         return;
       }
       const padTrouve = padsRef.current.find((p) => p.touche === key);
-      if (padTrouve) handlePadUp(padTrouve.id);
+      if (padTrouve && keyboardPadPressesRef.current.delete(key)) {
+        keyboardActionsRef.current.handlePadUp(padTrouve.id);
+      }
     };
 
     const handleBlur = () => {
-      stopAllNoteRepeats();
+      setIsShiftHeld(false);
+      keyboardActionsRef.current.stopAllNoteRepeats();
       isEraseKeyHeldRef.current = false;
       setIsEraseKeyHeld(false);
     };
@@ -2769,6 +3060,17 @@ const preloadAudioBuffer = (url) => {
       auditionPlaybackRef.current = null;
       stopVoicesMatching(() => true, false);
       activeVoicesRef.current = [];
+      const recorder = mediaRecorderRef.current;
+      if (recorder) {
+        recorder.onstart = null;
+        recorder.ondataavailable = null;
+        recorder.onerror = null;
+        recorder.onstop = null;
+        if (recorder.state !== 'inactive') recorder.stop();
+      }
+      recordingTapRef.current?.disconnect();
+      recordingTapRef.current = null;
+      mediaRecorderRef.current = null;
       revokeAllTrackedBlobUrls();
       stretchCacheRef.current.clear();
       audioBuffersRef.current = {};
@@ -2814,12 +3116,100 @@ const preloadAudioBuffer = (url) => {
   const selectedStretchFactor = computeStretchFactor(selectedPad, selectedBuffer, bpm);
   const selectedOffsetMs = Math.round(((selectedPad?.offsetPercent ?? 0) / 100) * MAX_OFFSET_SEC * 1000);
   const selectedCutoffHz = cutoffToHz(selectedPad?.filterCutoff ?? 127);
+  const shiftPadBadges = [
+    { label: 'SAMPLE', className: isSampleEditOpen ? 'fn-is-green' : 'fn-is-disabled' },
+    { label: 'UNDO', className: historyState.past ? 'fn-is-green' : 'fn-is-disabled' },
+    { label: 'REDO', className: historyState.future ? 'fn-is-green' : 'fn-is-disabled' },
+    { label: 'ERASE', className: isEraseActive ? 'fn-is-orange' : '' },
+    { label: 'TC', className: isInputQuantizeOn ? 'fn-is-blue' : '' },
+    { label: 'GRID', className: isGridOpen ? 'fn-is-teal' : '' },
+    { label: 'CLEAR', className: 'fn-clear' },
+    { label: 'CLICK', className: isMetronomeOn ? 'fn-is-amber' : '' },
+    { label: 'TAP TEMPO', className: 'fn-is-amber' },
+    { label: 'NOTE REPEAT', className: 'fn-repeat' },
+    { label: 'FULL LEVEL', className: isFullLevelOn ? 'fn-is-red' : '' },
+    { label: '16 LEVELS', className: is16LevelsOn ? 'fn-is-green' : '' },
+    { label: 'LOOP', className: isLooping ? 'fn-is-amber' : '' },
+    { label: 'STOP', className: isPlaying ? 'fn-is-red' : '' },
+    { label: 'PLAY', className: isPlaying ? 'fn-is-green' : '' },
+    { label: 'REC', className: isRecording ? 'fn-is-red' : '' },
+  ];
+  const currentScreenIndex = ['screen', 'sample', 'grid', 'mix', 'master'].indexOf(currentScreen);
 
   return (
-    <main className="mpc-container">
-      <h1>Mon Mini MPC</h1>
+    <main className={`mpc-container layout-${layoutMode}${isShiftHeld ? ' shift-held' : ''}`}>
+      <div className="mpc-topbar">
+        <h1>Jayduk</h1>
+        <div className="layout-switcher" role="group" aria-label="Disposition de l'interface">
+          <button
+            type="button"
+            className={`layout-toggle-btn${layoutMode === 'studio' ? ' is-active' : ''}`}
+            aria-pressed={layoutMode === 'studio'}
+            onClick={() => setLayoutMode('studio')}
+          >
+            STUDIO
+          </button>
+          <button
+            type="button"
+            className={`layout-toggle-btn${layoutMode === 'focus' ? ' is-active' : ''}`}
+            aria-pressed={layoutMode === 'focus'}
+            onClick={() => setLayoutMode('focus')}
+          >
+            FOCUS
+          </button>
+        </div>
+        <nav className="screen-switcher" aria-label="Navigation des écrans">
+          <button
+            type="button"
+            className="screen-nav-btn"
+            aria-label="Écran précédent"
+            onClick={() => navigateToScreen(
+              ['screen', 'sample', 'grid', 'mix', 'master'][
+                (currentScreenIndex + 4) % 5
+              ]
+            )}
+          >
+            ◀
+          </button>
+          <div className="screen-tabs-list" role="tablist" aria-label="Écrans MPC">
+            {[
+              { id: 'screen', label: 'ÉCRAN' },
+              { id: 'sample', label: 'SAMPLE' },
+              { id: 'grid', label: 'GRID' },
+              { id: 'mix', label: 'MIX' },
+              { id: 'master', label: 'MASTER' },
+            ].map((screen) => (
+              <button
+                key={screen.id}
+                type="button"
+                role="tab"
+                aria-selected={currentScreen === screen.id}
+                className={`screen-tab${currentScreen === screen.id ? ' is-active' : ''}`}
+                onClick={() => navigateToScreen(screen.id)}
+              >
+                {screen.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="screen-nav-btn"
+            aria-label="Écran suivant"
+            onClick={() => navigateToScreen(
+              ['screen', 'sample', 'grid', 'mix', 'master'][
+                (currentScreenIndex + 1) % 5
+              ]
+            )}
+          >
+            ▶
+          </button>
+          <span className="screen-shortcut-hint">Ctrl/Cmd + ←/→</span>
+        </nav>
+      </div>
 
-      <section className="mpc-screen" aria-label="Écran LCD MPC">
+      <div className="mpc-screen-dock">
+       <div className={`screen-panel${['screen', 'sample', 'grid'].includes(currentScreen) ? ' is-current-screen' : ''}`}>
+        <section className="mpc-screen" aria-label="Écran LCD MPC">
         <header className="screen-header">
           <div className="screen-status">
             {isRecording && <span className="rec-indicator">● REC</span>}
@@ -3896,11 +4286,15 @@ const preloadAudioBuffer = (url) => {
             </p>
           </section>
         )}
-      </section>
+        </section>
+       </div>
 
-      <MasterBus />
+       <div className={`screen-panel${currentScreen === 'master' ? ' is-current-screen' : ''}`}>
+         <MasterBus />
+       </div>
 
-      <section className="mpc-mix-bar" aria-label="Mixage et presse-papier">
+       <div className={`screen-panel${currentScreen === 'mix' ? ' is-current-screen' : ''}`}>
+        <section className="mpc-mix-bar" aria-label="Mixage et presse-papier">
         <div className="mix-row">
           <div className="vol-control">
             <label htmlFor="master-vol-slider">MASTER VOL</label>
@@ -4120,13 +4514,66 @@ const preloadAudioBuffer = (url) => {
             </span>
           )}
         </div>
-      </section>
+        <hr className="mix-divider" />
+        <div className="mix-row">
+          <div className="vol-control">
+            <strong>ENREGISTREMENT AUDIO MASTER</strong>
+            <button
+              type="button"
+              className={`ctrl-btn ${isAudioRecording ? 'active-rec' : ''}`}
+              onClick={isAudioRecording ? stopAudioRecording : startAudioRecording}
+              disabled={isSavingRecording}
+            >
+              {isAudioRecording ? '■ ARRÊTER' : '● ENREGISTRER AUDIO'}
+            </button>
+          </div>
+        </div>
+        <p className="grid-hint">
+          Capture la sortie audio du Master Bus. Les prises sont conservées dans ce navigateur et téléchargeables ci-dessous.
+        </p>
+        {isSavingRecording && <p className="lcd-sub-info">Sauvegarde de la prise…</p>}
+        {recordingError && <p className="status-flash">{recordingError}</p>}
+        {savedRecordings.length === 0 ? (
+          <div className="pad-clipboard-bar">
+            <span className="clipboard-target">MÉMOIRE MPC : aucune prise sauvegardée</span>
+          </div>
+        ) : (
+          savedRecordings.map((recording) => (
+            <div className="pad-clipboard-bar" key={recording.id}>
+              <span className="clipboard-badge">
+                {recording.name} · {(recording.durationMs / 1000).toFixed(1)} s
+                {recording.isStored ? ' · LOCAL' : ' · TEMPORAIRE'}
+              </span>
+              <div className="clipboard-actions">
+                <button
+                  type="button"
+                  className="pitch-step-btn clipboard-btn"
+                  onClick={() => downloadRecording(recording)}
+                >
+                  ⬇ TÉLÉCHARGER
+                </button>
+                <button
+                  type="button"
+                  className="clipboard-clear-x"
+                  onClick={() => removeRecording(recording.id)}
+                  aria-label={`Supprimer ${recording.name}`}
+                  title="Supprimer cette prise"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+        </section>
+       </div>
+      </div>
 
       <nav className="mpc-controls-bar" aria-label="Contrôles transport et performance">
         <button
           type="button"
           className={`ctrl-btn sample-btn ${isSampleEditOpen ? 'active-sample' : ''}`}
-          onClick={() => setIsSampleEditOpen((prev) => { if (!prev) setIsGridOpen(false); return !prev; })}
+          onClick={toggleSampleScreen}
           title="Ouvrir Sample Mode : TRIM / CHOP / TUNE / MODE / FILTER (touche N)"
         >
           ✂ SAMPLE
@@ -4152,17 +4599,7 @@ const preloadAudioBuffer = (url) => {
         <button
           type="button"
           className={`ctrl-btn erase-btn ${isEraseActive ? 'active-erase' : ''}`}
-          onClick={() => {
-            setIsEraseLatched((prev) => {
-              const next = !prev;
-              isEraseLatchedRef.current = next;
-              if (next) {
-                isPasteModeRef.current = false;
-                setIsPasteMode(false);
-              }
-              return next;
-            });
-          }}
+          onClick={toggleErase}
         >
           🧹 ERASE
         </button>
@@ -4176,7 +4613,7 @@ const preloadAudioBuffer = (url) => {
         <button
           type="button"
           className={`ctrl-btn grid-btn ${isGridOpen ? 'active-grid' : ''}`}
-          onClick={() => setIsGridOpen((prev) => { if (!prev) setIsSampleEditOpen(false); return !prev; })}
+          onClick={toggleGridScreen}
         >
           ⊞ GRID
         </button>
@@ -4200,41 +4637,28 @@ const preloadAudioBuffer = (url) => {
         <button
           type="button"
           className={`ctrl-btn repeat-btn ${isNoteRepeatOn ? 'active-repeat' : ''}`}
-          onClick={() => {
-            if (isNoteRepeatOn) stopAllNoteRepeats();
-            setIsNoteRepeatOn(!isNoteRepeatOn);
-          }}
+          onClick={toggleNoteRepeat}
         >
           ⚡ NOTE REPEAT
         </button>
         <button
           type="button"
           className={`ctrl-btn full-btn ${isFullLevelOn ? 'active-full' : ''}`}
-          onClick={() => setIsFullLevelOn(!isFullLevelOn)}
+          onClick={toggleFullLevel}
         >
           🔊 FULL LEVEL
         </button>
         <button
           type="button"
           className={`ctrl-btn levels-btn ${is16LevelsOn ? 'active-levels' : ''}`}
-          onClick={() => {
-            setIs16LevelsOn((prev) => {
-              const next = !prev;
-              is16LevelsRef.current = next;
-              if (next) {
-                isPasteModeRef.current = false;
-                setIsPasteMode(false);
-              }
-              return next;
-            });
-          }}
+          onClick={toggle16Levels}
         >
           🎹 16 LEVELS
         </button>
         <button
           type="button"
           className={`ctrl-btn ${isLooping ? 'active-loop' : ''}`}
-          onClick={() => setIsLooping(!isLooping)}
+          onClick={toggleLoop}
         >
           🔁 LOOP
         </button>
@@ -4257,6 +4681,11 @@ const preloadAudioBuffer = (url) => {
         </button>
       </nav>
 
+      <div className="shift-bar-hint">
+        <span>MAINTENIR <kbd>SHIFT</kbd> + PAD POUR LES FONCTIONS</span>
+        <span>MODE : <kbd>{layoutMode.toUpperCase()}</kbd></span>
+      </div>
+
       <section className="pads-grid" aria-label="Grille de 16 pads">
         {pads.map((pad, idx) => {
           const semitone = idx - 7;
@@ -4277,22 +4706,26 @@ const preloadAudioBuffer = (url) => {
             is16LevelsOn && selectedPad ? selectedPad.fichierAudio : pad.fichierAudio;
 
           return (
-            <Pad
-              key={pad.id}
-              id={pad.id}
-              nom={displayName}
-              touche={pad.touche}
-              fichierAudio={displayAudio}
-              onPadDown={handlePadDown}
-              onPadUp={handlePadUp}
-              estActif={
-                activePadId === pad.id ||
-                (is16LevelsOn && idx === 7 && !!selectedPad?.fichierAudio)
-              }
-              onFilesDrop={chargerFichiersSurPads}
-              onClearPad={viderPad}
-              onSwapPads={echangerPads}
-            />
+            <div key={pad.id} className="pad-slot">
+              <Pad
+                id={pad.id}
+                nom={displayName}
+                touche={pad.touche}
+                fichierAudio={displayAudio}
+                onPadDown={handlePadDown}
+                onPadUp={handlePadUp}
+                estActif={
+                  activePadId === pad.id ||
+                  (is16LevelsOn && idx === 7 && !!selectedPad?.fichierAudio)
+                }
+                onFilesDrop={chargerFichiersSurPads}
+                onClearPad={viderPad}
+                onSwapPads={echangerPads}
+              />
+              <span className={`pad-shift-badge ${shiftPadBadges[idx].className}`}>
+                {shiftPadBadges[idx].label}
+              </span>
+            </div>
           );
         })}
       </section>

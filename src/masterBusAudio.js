@@ -28,6 +28,7 @@ function createMasterBusAudio() {
   let analyserR = null;
   let bufL = null;
   let bufR = null;
+  const recordingTaps = new Set();
 
   function applyParams() {
     if (!ctx) return;
@@ -57,6 +58,7 @@ function createMasterBusAudio() {
     if (!audioCtx) return null;
     if (ctx === audioCtx && input) return input;
 
+    Array.from(recordingTaps).forEach((tap) => tap.disconnect());
     [input, dryGain, wetGain, compressor, makeupGain, masterVolume, safetyLimiter, analyserL, analyserR]
       .forEach((node) => {
         try {
@@ -108,7 +110,31 @@ function createMasterBusAudio() {
     return input;
   }
 
+  function createRecordingStream() {
+    if (!ctx || !safetyLimiter) {
+      throw new Error('Le Master Bus doit être initialisé avant de commencer un enregistrement.');
+    }
+
+    const destination = ctx.createMediaStreamDestination();
+    safetyLimiter.connect(destination);
+    const tap = {
+      stream: destination.stream,
+      disconnect() {
+        if (!recordingTaps.delete(tap)) return;
+        try {
+          safetyLimiter?.disconnect(destination);
+        } catch {
+          // Le nœud peut déjà avoir été détaché.
+        }
+        destination.stream.getTracks().forEach((track) => track.stop());
+      },
+    };
+    recordingTaps.add(tap);
+    return tap;
+  }
+
   function detach() {
+    Array.from(recordingTaps).forEach((tap) => tap.disconnect());
     [input, dryGain, wetGain, compressor, makeupGain, masterVolume, safetyLimiter, analyserL, analyserR]
       .forEach((node) => {
         try {
@@ -139,6 +165,7 @@ function createMasterBusAudio() {
   return {
     attach,
     detach,
+    createRecordingStream,
     get input() {
       return input;
     },
